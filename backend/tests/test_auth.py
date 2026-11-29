@@ -156,7 +156,7 @@ async def test_login_is_throttled_after_repeated_failures(make_shop, maker) -> N
     async with maker() as s:
         with pytest.raises(auth.AuthError, match="Too many"):
             await auth.login(s, username="owner", password="pw-owner-1", tenant_slug=slug)  # even the right password
-    auth._FAILS.clear()
+    await auth.reset_throttle()
 
 
 @pytest.mark.asyncio
@@ -228,7 +228,7 @@ async def test_device_login_needs_the_device_secret_and_branch_assignment(make_s
         assert security.decode_access_token(owner.access_token)["bid"] == b2
         # login without a device still works (back office)
         assert (await auth.login(s, username="cash", password="cash-pass-1", tenant_slug=slug)).access_token
-    auth._FAILS.clear()
+    await auth.reset_throttle()
 
 
 @pytest.mark.asyncio
@@ -240,7 +240,7 @@ async def test_pin_switch_only_hands_over_to_staff_of_the_tills_branch(make_shop
         with pytest.raises(auth.AuthError, match="Invalid username or PIN"):  # correct PIN, wrong branch: same message
             await auth.pin_switch(s, till2, "cash", "654321")
         assert (await auth.pin_switch(s, shop.ctx("OWNER"), "cash", "654321")).access_token  # their own branch works
-    auth._FAILS.clear()
+    await auth.reset_throttle()
 
 
 @pytest.mark.asyncio
@@ -249,7 +249,7 @@ async def test_throttle_counts_every_spelling_of_a_username_against_one_account(
     username each got a fresh counter and the lockout never tripped."""
     shop = await make_shop()
     slug = await _slug(maker, shop)
-    auth._FAILS.clear()
+    await auth.reset_throttle()
     variants = ["owner", "OWNER", "Owner", "ówner", "ôwner", "òwner", "öwner", "ÓWNER", "ówNer", "ŏwner", "owňer", "owner "]
     for v in variants[:10]:
         async with maker() as s:
@@ -258,7 +258,7 @@ async def test_throttle_counts_every_spelling_of_a_username_against_one_account(
     async with maker() as s:  # 10 wrong guesses under 10 different spellings: the account is locked, even for the real password
         with pytest.raises(auth.AuthError, match="Too many"):
             await auth.login(s, username="owner", password="pw-owner-1", tenant_slug=slug)
-    auth._FAILS.clear()
+    await auth.reset_throttle()
 
 
 def test_production_refuses_to_start_without_a_signing_key(monkeypatch) -> None:  # type: ignore[no-untyped-def]
@@ -293,3 +293,33 @@ def test_dev_key_is_created_owner_only_outside_the_app_and_reused(tmp_path, monk
         path.chmod(0o644)  # someone loosens it: refuse to use it
         with pytest.raises(RuntimeError, match="readable by other users"):
             security._dev_key_pem()
+
+
+@pytest.mark.asyncio
+async def test_throttle_is_shared_between_workers_through_redis(make_shop, maker) -> None:  # type: ignore[no-untyped-def]
+    """Failures counted by one worker must lock the account for the others. A second worker is simulated by wiping
+    this process's private counters between attempts: the lockout still trips because the state lives in Redis."""
+    await auth.reset_throttle()
+    for _ in range(9):
+        await auth._throttle("shared-worker-key", False)
+        auth._FAILS.clear()  # "another worker": it has no local memory of the earlier failures
+    with pytest.raises(auth.AuthError):
+        await auth._throttle("shared-worker-key", False)
+    await auth.reset_throttle()
+
+
+@pytest.mark.asyncio
+async def test_throttle_degrades_to_per_process_counters_when_redis_is_down(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """A Redis outage must not switch the guard off, and must not lock out a login that has not failed."""
+    await auth.reset_throttle()
+
+    def down() -> None:
+        raise auth.aioredis.ConnectionError("redis is down")
+
+    monkeypatch.setattr(auth, "_client", down)
+    await auth._throttle("fallback-key", True)  # no failures yet: allowed
+    for _ in range(9):
+        await auth._throttle("fallback-key", False)
+    with pytest.raises(auth.AuthError):
+        await auth._throttle("fallback-key", False)
+    auth._FAILS.clear()

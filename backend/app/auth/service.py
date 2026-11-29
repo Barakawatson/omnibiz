@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import hmac
+import logging
 import secrets
+import time
 import unicodedata
 from dataclasses import dataclass
 from datetime import timedelta
 
+import redis.asyncio as aioredis
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -105,31 +108,73 @@ async def _issue(session: AsyncSession, user: User, tenant: Tenant | None, devic
     return TokenPair(create_access_token(claims), raw, user.must_reset_password, mins * 60)
 
 
+log = logging.getLogger(__name__)
+
+
 def _norm(name: str) -> str:
     """Case- and accent-insensitive, like the utf8mb4_0900_ai_ci collation the DB matches usernames with."""
     return "".join(c for c in unicodedata.normalize("NFKD", name.casefold()) if not unicodedata.combining(c))
 
 
-# crude per-process brute-force guard (documented limit: use Redis when running more than one worker)
+# Brute-force guard. Failure counters live in Redis so every worker shares them; a fixed 15-minute window starts at
+# the first failure. If Redis is unreachable we fall back to per-process counters: weaker, but an outage must
+# neither lock every cashier out nor silently switch the guard off.
 _FAILS: dict[str, list[float]] = {}
+_WINDOW, _LIMIT = 900, 10
+_PREFIX = "omnibiz:throttle:"
+_redis: aioredis.Redis | None = None
 
 
-def _throttle(key: str, ok: bool) -> None:
-    import time
+def _client() -> aioredis.Redis:
+    global _redis
+    if _redis is None:
+        _redis = aioredis.from_url(get_settings().redis_url, socket_connect_timeout=0.5, socket_timeout=0.5)
+    return _redis
 
+
+def _throttle_local(key: str, ok: bool) -> int:
     now = time.monotonic()
-    hist = [t for t in _FAILS.get(key, []) if now - t < 900]
+    hist = [t for t in _FAILS.get(key, []) if now - t < _WINDOW]
     if not ok:
         hist.append(now)
     _FAILS[key] = hist
-    if len(hist) >= 10:
+    return len(hist)
+
+
+async def _throttle(key: str, ok: bool) -> None:
+    """ok=True only checks the lockout; ok=False records a failure first. Raises AuthError once locked."""
+    try:
+        r = _client()
+        if ok:
+            n = int(await r.get(_PREFIX + key) or 0)
+        else:
+            async with r.pipeline(transaction=True) as pipe:  # INCR + EXPIRE together: a crash cannot leave an immortal key
+                pipe.incr(_PREFIX + key)
+                pipe.expire(_PREFIX + key, _WINDOW, nx=True)
+                n = (await pipe.execute())[0]
+    except (aioredis.RedisError, OSError):
+        log.warning("login throttle: Redis unavailable, using per-process counters")
+        n = _throttle_local(key, ok)
+    if n >= _LIMIT:
         raise AuthError("Too many failed attempts. Try again in 15 minutes.")
+
+
+async def reset_throttle() -> None:
+    """Forget every counter (tests, and an operator clearing a lockout)."""
+    _FAILS.clear()
+    try:
+        r = _client()
+        keys = [k async for k in r.scan_iter(_PREFIX + "*")]
+        if keys:
+            await r.delete(*keys)
+    except (aioredis.RedisError, OSError):
+        pass
 
 
 async def login(session: AsyncSession, *, username: str, password: str, tenant_slug: str | None = None,
                 device_code: str | None = None, device_secret: str | None = None) -> TokenPair:
     key = f"{tenant_slug or '-'}:{_norm(username)}"
-    _throttle(key, True)
+    await _throttle(key, True)
     tenant = None
     if tenant_slug:
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == tenant_slug))).scalar_one_or_none()
@@ -141,11 +186,11 @@ async def login(session: AsyncSession, *, username: str, password: str, tenant_s
     # attempts count against the same account. Checked BEFORE the password is verified.
     ukey = f"uid:{user.id}" if user is not None else None
     if ukey:
-        _throttle(ukey, True)
+        await _throttle(ukey, True)
     if user is None or not verify_password(password, user.password_hash):
-        _throttle(key, False)
+        await _throttle(key, False)
         if ukey:
-            _throttle(ukey, False)
+            await _throttle(ukey, False)
         raise AuthError("Invalid username or password")  # same message for unknown tenant/user/password
     if tenant is not None and tenant.status != "ACTIVE":
         raise AuthError("This business is suspended")
@@ -160,13 +205,13 @@ async def login(session: AsyncSession, *, username: str, password: str, tenant_s
             device = (await session.execute(select(Device).where(
                 Device.code == device_code, Device.credential_hash == stored, Device.is_active.is_(True)))).scalars().first()
             if device is None or not hmac.compare_digest(device.credential_hash or "", stored):
-                _throttle(key, False)
-                _throttle(ukey or key, False)
+                await _throttle(key, False)
+                await _throttle(ukey or key, False)
                 raise AuthError("Unknown device")
             if not await _assigned_to_branch(session, user, device.branch_id):
-                _throttle(key, False)
+                await _throttle(key, False)
                 raise AuthError("You are not assigned to this branch")
-    _throttle(key, True)
+    await _throttle(key, True)
     return await _issue(session, user, tenant, device)
 
 
@@ -226,14 +271,14 @@ async def pin_switch(session: AsyncSession, ctx: TenantContext, username: str, p
     user = (await session.execute(select(User).where(User.tenant_id == ctx.tenant_id, User.username == username,
                                                      User.is_active.is_(True)))).scalars().first()
     key = f"pin:{ctx.tenant_id}:{_norm(username)}"
-    _throttle(key, True)
+    await _throttle(key, True)
     ukey = f"pin-uid:{user.id}" if user is not None else None
     if ukey:
-        _throttle(ukey, True)
+        await _throttle(ukey, True)
     if user is None or not user.pin_hash or not verify_pin(pin, user.pin_hash):
-        _throttle(key, False)
+        await _throttle(key, False)
         if ukey:
-            _throttle(ukey, False)
+            await _throttle(ukey, False)
         raise AuthError("Invalid username or PIN")
     if not await _assigned_to_branch(session, user, ctx.branch_id):  # a till hands over only to staff of ITS branch
         raise AuthError("Invalid username or PIN")
