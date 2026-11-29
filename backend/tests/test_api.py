@@ -306,3 +306,29 @@ def test_every_route_session_commits_before_the_response() -> None:
                 seen += 1
                 assert d.scope == "function", f"{route.path} commits AFTER the response is sent"
     assert seen > 40
+
+
+@pytest.mark.asyncio
+async def test_back_office_reports_are_typed_gated_and_tenant_scoped(http, maker) -> None:  # type: ignore[no-untyped-def]
+    admin = await super_admin_headers(http, maker)
+    slug, _ = await onboard(http, admin, "WHOLESALE", "GROWTH")
+    other, _ = await onboard(http, admin, "WHOLESALE", "GROWTH")
+    h, h2 = await login(http, slug), await login(http, other)
+    sales = (await http.get("/api/v1/reports/sales?period=today&group_by=payment_method", headers=h)).json()
+    assert {"period", "from", "to", "totals", "groups"} <= sales.keys() and isinstance(sales["totals"]["revenue"], str)
+    cid = (await http.post("/api/v1/customers", headers=h, json={"name": "Buyer", "phone_e164": "+255700000010"})).json()["id"]
+    assert (await http.post(f"/api/v1/customers/{cid}/account", headers=h, json={"credit_limit": "50000"})).status_code == 201
+    pcs = next(u["id"] for u in (await http.get("/api/v1/sync/pull", headers=h)).json()["uoms"] if u["name"] == "Pieces")
+    vid = (await http.post("/api/v1/catalog/products", headers=h, json={"name": "Cement 50kg", "price": "3500", "cost": "3000",
+                                                                         "sku": "CEM50", "base_uom_id": pcs})).json()["id"]
+    sale = sale_json(vid, "1", "3500")
+    sale["payments"], sale["customer_id"] = [{"method": "ON_ACCOUNT", "amount": "3500"}], cid
+    assert (await http.post("/api/v1/sales/sync", headers=h, json={"batch_uuid": str(uuid.uuid4()), "sales": [sale]})).status_code == 200
+    pay = await http.post(f"/api/v1/customers/{cid}/payments", headers=h, json={"amount": "500", "method": "CASH"})
+    assert pay.status_code == 201, pay.text
+    rows = (await http.get("/api/v1/reports/customer-balances", headers=h)).json()
+    assert [r["customer_id"] for r in rows] == [cid] and rows[0]["balance"] == "3000.0000"
+    lines = (await http.get(f"/api/v1/customers/{cid}/statement", headers=h)).json()["lines"]
+    assert [x["amount"] for x in lines] == ["3500.0000", "-500.0000"] and lines[-1]["balance"] == "3000.0000"
+    assert (await http.get("/api/v1/reports/customer-balances", headers=h2)).json() == []  # another business sees nothing
+    assert (await http.get(f"/api/v1/customers/{cid}/statement", headers=h2)).status_code == 404  # cross-tenant: 404, never 403

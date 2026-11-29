@@ -4,12 +4,15 @@ import { apiError, client, endSupportSession, pullNow, signOut, syncApi } from "
 import { computeTotals, priceFor, settle, type CartLine, type Tender } from "../../lib/cart";
 import { db, type Variant } from "../../lib/db";
 import { display, fmt, parse, ZERO } from "../../lib/money";
-import { useClaims } from "../../lib/store";
+import { navigate, useClaims } from "../../lib/store";
 import { checkout, deviceTag, flushOutbox, startSyncWorker } from "../../lib/sync";
 import { AiDrawer } from "./AiDrawer";
 import { chooseLayout } from "./layouts";
 
 const amountOf = (s: string): bigint => { try { return s.trim() ? parse(s) : ZERO; } catch { return ZERO; } };
+
+// Roles whose permissions include at least one back-office report; the server still enforces each report.
+const BACK_OFFICE_ROLES = new Set(["OWNER", "MANAGER", "ACCOUNTANT", "STOREKEEPER"]);
 
 export function Pos() {
   const claims = useClaims();
@@ -136,6 +139,7 @@ export function Pos() {
         <span className={`rounded px-2 text-xs ${online ? "bg-emerald-600" : "bg-amber-500 text-black"}`}>{online ? "Online" : "Offline"}</span>
         <span className="text-xs" title="Sales waiting to upload">{pending} waiting to sync</span>
         <span className="ml-auto text-xs opacity-80">F2 search · F9 pay</span>
+        {BACK_OFFICE_ROLES.has(claims?.role ?? "") && <button className="rounded bg-white/20 px-3 py-1" onClick={() => navigate("/app")}>Back office</button>}
         <button className="rounded bg-white/20 px-3 py-1" onClick={() => setAiOpen(true)}>AI Store Manager</button>
         <button className="rounded bg-white/20 px-3 py-1" onClick={() => void signOut()}>Sign out</button>
       </header>

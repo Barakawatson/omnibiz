@@ -8,7 +8,7 @@ from decimal import Decimal
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, Query, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -703,6 +703,22 @@ async def create_customer(body: CustomerIn, ctx: TenantContext = Depends(require
     return {"id": c.id}
 
 
+class StatementLine(BaseModel):
+    date: str
+    type: str
+    amount: str
+    balance: str
+    reference: str | None
+    sale_id: int | None
+
+
+class StatementOut(BaseModel):
+    credit_limit: str
+    balance: str
+    available_credit: str
+    lines: list[StatementLine]
+
+
 class AccountIn(BaseModel):
     credit_limit: Decimal = Field(ge=0)
     payment_terms_days: int = 30
@@ -715,7 +731,7 @@ async def open_account(customer_id: int, body: AccountIn, ctx: TenantContext = D
     return {"id": a.id, "credit_limit": str(a.credit_limit)}
 
 
-@router.get("/customers/{customer_id}/statement")
+@router.get("/customers/{customer_id}/statement", response_model=StatementOut)
 async def statement(customer_id: int, ctx: TenantContext = Depends(require_module("sales.customer_credit", "customers")),
                     session: AsyncSession = Session) -> dict[str, Any]:
     return await wholesale.statement(session, customer_id)
@@ -790,38 +806,117 @@ async def book(body: ApptIn, ctx: TenantContext = Depends(require_module("servic
 
 
 # ============================================================ reports
-@router.get("/reports/sales")
+# Money is a string everywhere (spec section 9): the client parses it into bigint, never a float.
+class SalesTotals(BaseModel):
+    sales_count: int
+    revenue: str
+    tax: str
+    cost: str | None = None  # profit fields are present only when the caller may see them
+    gross_profit: str | None = None
+    margin_pct: str | None = None
+
+
+class SalesGroup(SalesTotals):
+    key: str | None
+
+
+class SalesReport(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+    period: str
+    from_: str = Field(alias="from")
+    to: str
+    totals: SalesTotals
+    groups: list[SalesGroup]
+
+
+class TopProductRow(BaseModel):
+    variant_id: int
+    name: str | None
+    revenue: str
+    profit: str
+    quantity: str
+
+
+class LowStockRow(BaseModel):
+    variant_id: int
+    name: str
+    on_hand: str
+    reorder_level: str
+    daily_velocity: str
+    days_of_cover: str | None
+
+
+class ExpiryRow(BaseModel):
+    batch_id: int
+    product: str
+    batch_number: str | None
+    expiry_date: str
+    days_left: int
+    on_hand: str
+    cost_value: str
+    suggested_action: str
+
+
+class TrialBalanceOut(BaseModel):
+    debit: str
+    credit: str
+    difference: str
+    balances: dict[str, str]
+
+
+class ValuationOut(BaseModel):
+    stock_valuation: str
+    inventory_asset_account: str
+    reconciled: bool
+
+
+class CustomerBalanceRow(BaseModel):
+    customer_id: int
+    name: str
+    balance: str
+    credit_limit: str
+    oldest_entry_days: int
+    aging_bucket: str
+
+
+@router.get("/reports/sales", response_model=SalesReport)
 async def rpt_sales(period: str = "today", group_by: str | None = None, ctx: TenantContext = Depends(require("sales_reports")),
                     session: AsyncSession = Session) -> dict[str, Any]:
     return await reports.sales_summary(session, period, group_by)
 
 
-@router.get("/reports/top-products")
+@router.get("/reports/top-products", response_model=list[TopProductRow])
 async def rpt_top(period: str = "this_week", metric: str = "revenue", limit: int = 10, ctx: TenantContext = Depends(require("sales_reports")),
                   session: AsyncSession = Session) -> list[dict[str, Any]]:
     return await reports.top_products(session, period, metric, limit)
 
 
-@router.get("/reports/low-stock")
+@router.get("/reports/low-stock", response_model=list[LowStockRow])
 async def rpt_low(ctx: TenantContext = Depends(require("inventory")), session: AsyncSession = Session) -> list[dict[str, Any]]:
     return await reports.low_stock(session)
 
 
-@router.get("/reports/expiry")
+@router.get("/reports/expiry", response_model=list[ExpiryRow])
 async def rpt_expiry(within_days: int = 30, ctx: TenantContext = Depends(require("expiry_alerts")), session: AsyncSession = Session) -> list[dict[str, Any]]:
     return await reports.expiring_batches(session, within_days)
 
 
-@router.get("/reports/trial-balance")
+@router.get("/reports/trial-balance", response_model=TrialBalanceOut)
 async def rpt_tb(ctx: TenantContext = Depends(require("accounting")), session: AsyncSession = Session) -> dict[str, Any]:
     return {**await reports.trial_balance(session), "balances": {k: str(v) for k, v in (await accounting.balances_by_code(session)).items()}}
 
 
-@router.get("/reports/stock-valuation")
+@router.get("/reports/stock-valuation", response_model=ValuationOut)
 async def rpt_valuation(ctx: TenantContext = Depends(require("accounting")), session: AsyncSession = Session) -> dict[str, Any]:
     val = await inventory.inventory_valuation(session)
     ledger = (await accounting.balances_by_code(session)).get("1200", Decimal(0))
     return {"stock_valuation": str(val), "inventory_asset_account": str(ledger), "reconciled": val == ledger}
+
+
+@router.get("/reports/customer-balances", response_model=list[CustomerBalanceRow])
+async def rpt_customer_balances(ctx: TenantContext = Depends(require_module("sales.customer_credit", "customers")),
+                                session: AsyncSession = Session) -> list[dict[str, Any]]:
+    return await reports.customer_balances(session)
 
 
 # ============================================================ AI Store Manager

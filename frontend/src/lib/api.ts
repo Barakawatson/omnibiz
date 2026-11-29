@@ -89,3 +89,10 @@ export async function endSupportSession(): Promise<void> {
   if (imp) await client.POST("/api/v1/admin/impersonations/{imp_id}/end", { params: { path: { imp_id: Number(imp.split("_")[1]) } } }).catch(() => undefined);
   navigate("/admin");
 }
+
+/** Unwrap an openapi-fetch result: the data, or an Error carrying the server's own message (403s included). */
+export async function must<T>(p: Promise<{ data?: T; error?: unknown }>): Promise<T> {
+  const { data, error } = await p;
+  if (data === undefined) throw new Error(apiError(error));
+  return data;
+}

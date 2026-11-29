@@ -1,18 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type { components } from "../../api-types";
-import { apiError, client, signOut } from "../../lib/api";
+import { client, must, signOut } from "../../lib/api";
 import { navigate, useAuth } from "../../lib/store";
 
 type Tenant = components["schemas"]["TenantRow"];
 const TYPES = ["RETAIL", "RESTAURANT", "PHARMACY", "WHOLESALE", "SERVICE"] as const;
 const input = "rounded border border-slate-300 px-2 py-1";
-
-async function must<T>(p: Promise<{ data?: T; error?: unknown }>): Promise<T> {
-  const { data, error } = await p;
-  if (data === undefined) throw new Error(apiError(error));
-  return data;
-}
 
 export function Admin() {
   const qc = useQueryClient();

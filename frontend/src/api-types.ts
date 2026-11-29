@@ -844,6 +844,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/reports/customer-balances": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Rpt Customer Balances */
+        get: operations["rpt_customer_balances_api_v1_reports_customer_balances_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/ai/messages": {
         parameters: {
             query?: never;
@@ -1068,6 +1085,21 @@ export interface components {
             /** Reference */
             reference?: string | null;
         };
+        /** CustomerBalanceRow */
+        CustomerBalanceRow: {
+            /** Customer Id */
+            customer_id: number;
+            /** Name */
+            name: string;
+            /** Balance */
+            balance: string;
+            /** Credit Limit */
+            credit_limit: string;
+            /** Oldest Entry Days */
+            oldest_entry_days: number;
+            /** Aging Bucket */
+            aging_bucket: string;
+        };
         /** CustomerIn */
         CustomerIn: {
             /** Name */
@@ -1092,6 +1124,25 @@ export interface components {
              * @default REGISTER
              */
             kind: string;
+        };
+        /** ExpiryRow */
+        ExpiryRow: {
+            /** Batch Id */
+            batch_id: number;
+            /** Product */
+            product: string;
+            /** Batch Number */
+            batch_number: string | null;
+            /** Expiry Date */
+            expiry_date: string;
+            /** Days Left */
+            days_left: number;
+            /** On Hand */
+            on_hand: string;
+            /** Cost Value */
+            cost_value: string;
+            /** Suggested Action */
+            suggested_action: string;
         };
         /** FeatureIn */
         FeatureIn: {
@@ -1179,6 +1230,21 @@ export interface components {
             device_code?: string | null;
             /** Device Secret */
             device_secret?: string | null;
+        };
+        /** LowStockRow */
+        LowStockRow: {
+            /** Variant Id */
+            variant_id: number;
+            /** Name */
+            name: string;
+            /** On Hand */
+            on_hand: string;
+            /** Reorder Level */
+            reorder_level: string;
+            /** Daily Velocity */
+            daily_velocity: string;
+            /** Days Of Cover */
+            days_of_cover: string | null;
         };
         /** ModifierGroupIn */
         ModifierGroupIn: {
@@ -1702,6 +1768,76 @@ export interface components {
             /** Error */
             error?: string | null;
         };
+        /** SalesGroup */
+        SalesGroup: {
+            /** Sales Count */
+            sales_count: number;
+            /** Revenue */
+            revenue: string;
+            /** Tax */
+            tax: string;
+            /** Cost */
+            cost?: string | null;
+            /** Gross Profit */
+            gross_profit?: string | null;
+            /** Margin Pct */
+            margin_pct?: string | null;
+            /** Key */
+            key: string | null;
+        };
+        /** SalesReport */
+        SalesReport: {
+            /** Period */
+            period: string;
+            /** From */
+            from: string;
+            /** To */
+            to: string;
+            totals: components["schemas"]["SalesTotals"];
+            /** Groups */
+            groups: components["schemas"]["SalesGroup"][];
+        };
+        /** SalesTotals */
+        SalesTotals: {
+            /** Sales Count */
+            sales_count: number;
+            /** Revenue */
+            revenue: string;
+            /** Tax */
+            tax: string;
+            /** Cost */
+            cost?: string | null;
+            /** Gross Profit */
+            gross_profit?: string | null;
+            /** Margin Pct */
+            margin_pct?: string | null;
+        };
+        /** StatementLine */
+        StatementLine: {
+            /** Date */
+            date: string;
+            /** Type */
+            type: string;
+            /** Amount */
+            amount: string;
+            /** Balance */
+            balance: string;
+            /** Reference */
+            reference: string | null;
+            /** Sale Id */
+            sale_id: number | null;
+        };
+        /** StatementOut */
+        StatementOut: {
+            /** Credit Limit */
+            credit_limit: string;
+            /** Balance */
+            balance: string;
+            /** Available Credit */
+            available_credit: string;
+            /** Lines */
+            lines: components["schemas"]["StatementLine"][];
+        };
         /** StatusIn */
         StatusIn: {
             /** Status */
@@ -1772,6 +1908,32 @@ export interface components {
             /** Expires In */
             expires_in: number;
         };
+        /** TopProductRow */
+        TopProductRow: {
+            /** Variant Id */
+            variant_id: number;
+            /** Name */
+            name: string | null;
+            /** Revenue */
+            revenue: string;
+            /** Profit */
+            profit: string;
+            /** Quantity */
+            quantity: string;
+        };
+        /** TrialBalanceOut */
+        TrialBalanceOut: {
+            /** Debit */
+            debit: string;
+            /** Credit */
+            credit: string;
+            /** Difference */
+            difference: string;
+            /** Balances */
+            balances: {
+                [key: string]: string;
+            };
+        };
         /** ValidationError */
         ValidationError: {
             /** Location */
@@ -1784,6 +1946,15 @@ export interface components {
             input?: unknown;
             /** Context */
             ctx?: Record<string, never>;
+        };
+        /** ValuationOut */
+        ValuationOut: {
+            /** Stock Valuation */
+            stock_valuation: string;
+            /** Inventory Asset Account */
+            inventory_asset_account: string;
+            /** Reconciled */
+            reconciled: boolean;
         };
         /** VoidRequest */
         VoidRequest: {
@@ -3021,9 +3192,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["StatementOut"];
                 };
             };
             /** @description Validation Error */
@@ -3265,9 +3434,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["SalesReport"];
                 };
             };
             /** @description Validation Error */
@@ -3300,9 +3467,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["TopProductRow"][];
                 };
             };
             /** @description Validation Error */
@@ -3331,9 +3496,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["LowStockRow"][];
                 };
             };
         };
@@ -3355,9 +3518,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["ExpiryRow"][];
                 };
             };
             /** @description Validation Error */
@@ -3386,9 +3547,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["TrialBalanceOut"];
                 };
             };
         };
@@ -3408,9 +3567,27 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ValuationOut"];
+                };
+            };
+        };
+    };
+    rpt_customer_balances_api_v1_reports_customer_balances_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomerBalanceRow"][];
                 };
             };
         };

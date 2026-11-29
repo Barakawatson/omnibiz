@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Login } from "./pages/Login";
 import { Admin } from "./pages/admin/Admin";
+import { BackOffice } from "./pages/backoffice/BackOffice";
 import { Pos } from "./pages/pos/Pos";
 import { bindDb } from "./lib/db";
 import { navigate, useAuth, useClaims } from "./lib/store";
@@ -23,6 +24,7 @@ export function App() {
   if (signedIn && claims) {
     const platform = claims.tid === null;
     if (path.startsWith("/admin") && platform) page = <Admin />;
+    else if (path.startsWith("/app") && !platform) page = <BackOffice />;
     else if (path.startsWith("/pos") && !platform) { bindDb(claims.tid, claims.bid); page = <Pos />; }
     else {
       // Land each kind of user where they belong.
