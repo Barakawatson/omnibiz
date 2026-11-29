@@ -6,6 +6,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="OMNIBIZ_", env_file=".env", extra="ignore")
 
+    # development: JWT key persisted to .jwt-dev-key.pem so restarts keep sessions; test: ephemeral; production: key REQUIRED
+    env: str = "development"
+
     database_url: str = "mysql+aiomysql://omnibiz:omnibiz@127.0.0.1:3307/omnibiz"
     sync_database_url: str = "mysql+pymysql://omnibiz:omnibiz@127.0.0.1:3307/omnibiz"
     redis_url: str = "redis://127.0.0.1:6380/0"

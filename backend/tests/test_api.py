@@ -262,3 +262,47 @@ async def test_offline_pin_hashes_are_only_for_low_privilege_staff_on_this_branc
     assert all(u["pin_hash"].startswith("$argon2id$") for u in staff)
     r = await http.post("/api/v1/auth/pin", headers=h, json={"pin": "1234"})  # short PINs are refused
     assert r.status_code == 400 and "6 to 8" in r.json()["error"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_writes_that_leave_pending_rows_still_commit(http, maker) -> None:  # type: ignore[no-untyped-def]
+    """Regression: with function-scoped dependencies the context was cleared before the commit, so a request whose last
+    write was only queued (the audit row of a stock adjustment) failed with 401 AFTER doing the work."""
+    admin = await super_admin_headers(http, maker)
+    slug, info = await onboard(http, admin)
+    h = await login(http, slug)
+    vid = (await http.post("/api/v1/catalog/products", headers=h, json={"name": "Adj item", "price": "100"})).json()["id"]
+    r = await http.post("/api/v1/inventory/adjustments", headers=h,
+                        json={"variant_id": vid, "quantity": "12", "reason_code": "DIRECT_RECEIPT", "unit_cost": "60"})
+    assert r.status_code == 201, r.text
+    assert (await http.get(f"/api/v1/inventory/levels/{vid}", headers=h)).json()["total"] == "12.0000"
+    async with maker() as s:
+        from app.core.tenancy import tenant_scope
+        from app.models.identity import AuditLog
+
+        with tenant_scope(info["id"]):
+            actions = (await s.execute(select(AuditLog.action))).scalars().all()
+        assert "stock.adjust" in actions  # the audit row was written, not lost
+
+
+def test_every_route_session_commits_before_the_response() -> None:
+    """The in-process client hides after-response cleanup, so assert the wiring: no route may hold a request-scoped session."""
+    from fastapi.routing import APIRoute
+
+    from app.core.db import get_session
+
+    def walk(dep):  # type: ignore[no-untyped-def]
+        for d in dep.dependencies:
+            if d.call is get_session:
+                yield d
+            yield from walk(d)
+
+    from app.api.routes import router
+
+    seen = 0
+    for route in router.routes:
+        if isinstance(route, APIRoute):
+            for d in walk(route.dependant):
+                seen += 1
+                assert d.scope == "function", f"{route.path} commits AFTER the response is sent"
+    assert seen > 40

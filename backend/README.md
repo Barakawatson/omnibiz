@@ -47,3 +47,13 @@ See the docstring in `app/migration/legacy.py` for what is not migrated yet.
 `app/ai_copilot` tools, agent loop, quota, jobs ·
 `app/auth`, `app/super_admin`, `app/tenants`, `app/presets` ·
 `app/api/routes.py` HTTP API · `alembic/` migrations · `scripts/` CLIs · `tests/`
+
+## Run the UI
+
+```powershell
+cd ..\frontend ; npm install
+npm run gen:api     # regenerate src/api-types.ts from the API (run with the backend venv active)
+npm run dev         # http://localhost:5173 (proxies /api to :8000); typecheck: npm run typecheck; tests: npm test
+```
+
+`python -m scripts.race_check <user> <password>` checks, over a real socket, that a write is committed before the response.

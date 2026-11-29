@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import bcrypt
@@ -69,13 +70,26 @@ def verify_pin(pin: str, stored: str) -> bool:
 def _private_key() -> Ed25519PrivateKey:
     global _key
     if _key is None:
-        pem = get_settings().jwt_private_key_pem
+        cfg = get_settings()
+        pem = cfg.jwt_private_key_pem
+        if not pem and cfg.env == "production":
+            # An ephemeral key would sign tokens no other worker (or a restarted one) can verify, logging everyone out.
+            raise RuntimeError("OMNIBIZ_JWT_PRIVATE_KEY_PEM is required when OMNIBIZ_ENV=production")
+        if not pem and cfg.env == "development":
+            dev = Path(".jwt-dev-key.pem")  # gitignored; keeps local sessions valid across API restarts
+            if dev.exists():
+                pem = dev.read_text()
+            else:
+                gen = Ed25519PrivateKey.generate()
+                pem = gen.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                        serialization.NoEncryption()).decode()
+                dev.write_text(pem)
         if pem:
             loaded = serialization.load_pem_private_key(pem.encode(), password=None)
             assert isinstance(loaded, Ed25519PrivateKey)
             _key = loaded
         else:
-            _key = Ed25519PrivateKey.generate()
+            _key = Ed25519PrivateKey.generate()  # env=test
     return _key
 
 

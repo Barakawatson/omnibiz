@@ -25,11 +25,20 @@ from app.core.deps import get_ctx, require, require_module, super_admin
 from app.core.money import q
 from app.core.tenancy import TenantContext, reset_context, set_context
 from app.inventory import service as inventory
-from app.models.catalog import ModifierGroup, ModifierOption, Product, ProductVariant, TaxClass, UnitOfMeasure
+from app.models.catalog import (
+    ModifierGroup,
+    ModifierOption,
+    Product,
+    ProductUom,
+    ProductVariant,
+    TaxClass,
+    UnitOfMeasure,
+)
 from app.models.identity import TenantSetting, User, UserBranchRole
 from app.models.inventory import InventoryMovement, StockLevel
 from app.models.platform import Plan, Tenant
 from app.models.sales import Customer, Sale, SaleLine
+from app.models.verticals import DiningTable
 from app.payments import service as payments
 from app.presets.data import ALL_MODULES
 from app.purchasing import service as purchasing
@@ -44,7 +53,169 @@ from app.verticals.service import service as salon
 from app.verticals.wholesale import service as wholesale
 
 router = APIRouter(prefix="/api/v1")
-Session = Depends(get_session)
+# scope=function: commit/rollback runs BEFORE the response is sent (FastAPI >= 0.118 otherwise runs it after, so a client
+# could be told 201 for data that is not committed yet, or for a commit that then fails).
+Session = Depends(get_session, scope="function")
+
+
+
+# ============================================================ response models (the frontend client is generated from these)
+class PullVariant(BaseModel):
+    id: int
+    product_id: int
+    name: str | None
+    sku: str | None
+    barcode: str | None
+    price: str
+    average_cost: str
+    base_uom_id: int | None
+    reorder_level: str
+    promo_price: str | None
+    promo_active: bool
+    tax_class_id: int | None
+    requires_prescription: bool
+    is_controlled: bool
+    track_expiry: bool
+    service_duration_min: int | None
+    department_key: str | None
+
+
+class PullStock(BaseModel):
+    variant_id: int
+    batch_id: int
+    on_hand: str
+
+
+class PullTax(BaseModel):
+    id: int
+    rate: str
+    inclusive: bool
+
+
+class PullUom(BaseModel):
+    id: int
+    name: str
+    abbr: str
+
+
+class PullVariantUom(BaseModel):
+    variant_id: int
+    uom_id: int
+    factor: str
+    barcode: str | None
+
+
+class PullCustomer(BaseModel):
+    id: int
+    name: str
+    phone: str | None
+
+
+class PullStaff(BaseModel):
+    id: int
+    username: str
+    role: str
+    pin_hash: str | None
+
+
+class PullTable(BaseModel):
+    id: int
+    name: str
+    seats: int
+    status: str
+
+
+class PullIdentity(BaseModel):
+    tenant_id: int | None
+    branch_id: int | None
+    device_id: int | None
+    business_type: str
+
+
+class PullOut(BaseModel):
+    cursor: str
+    modules: list[str]
+    identity: PullIdentity
+    variants: list[PullVariant]
+    variant_uoms: list[PullVariantUom]
+    tables: list[PullTable]
+    stock: list[PullStock]
+    tax_classes: list[PullTax]
+    uoms: list[PullUom]
+    customers: list[PullCustomer]
+    staff: list[PullStaff]
+
+
+class TenantRow(BaseModel):
+    id: int
+    slug: str
+    name: str
+    business_type: str
+    plan: str | None
+    status: str
+    country: str
+    ai_enabled: bool
+    last_sync: str | None
+
+
+class PlanRow(BaseModel):
+    code: str
+    name: str
+    price_per_branch: str
+    max_branches: int | None
+    ai_credits_monthly: int
+
+
+class AnalyticsOut(BaseModel):
+    tenants: int
+    active_tenants: int
+    sales_count: int
+    gmv: str
+    active_devices: int
+
+
+class AiUsageRow(BaseModel):
+    tenant_id: int
+    name: str
+    credits_limit: int
+    credits_used: int
+    by_model: dict[str, int]
+
+
+class ImpersonationOut(BaseModel):
+    access_token: str
+    impersonation_id: int
+    mode: str
+    ends_at: str
+
+
+class CreatedTenantOut(BaseModel):
+    id: int
+    slug: str
+    owner_id: int | None
+    branch_id: int
+
+
+class AiReply(BaseModel):
+    conversation_id: int
+    text: str
+    proposals: list[int]
+    tools: list[str]
+    credits_used: int
+    refused: bool
+
+
+class ProposalOut(BaseModel):
+    id: int
+    status: str
+    result: dict[str, Any] | None = None
+
+
+class AiQuotaOut(BaseModel):
+    limit: int
+    used: int
+    reserved: int
+    remaining: int
 
 
 # ============================================================ auth
@@ -138,18 +309,18 @@ class NewTenantIn(BaseModel):
     timezone: str = "Africa/Dar_es_Salaam"
 
 
-@router.get("/admin/plans")
+@router.get("/admin/plans", response_model=list[PlanRow])
 async def admin_plans(_: TenantContext = Depends(super_admin), session: AsyncSession = Session) -> list[dict[str, Any]]:
     return [{"code": p.code, "name": p.name, "price_per_branch": str(p.price_per_branch), "max_branches": p.max_branches,
              "ai_credits_monthly": p.ai_credits_monthly} for p in (await session.execute(select(Plan).order_by(Plan.id))).scalars()]
 
 
-@router.get("/admin/tenants")
+@router.get("/admin/tenants", response_model=list[TenantRow])
 async def admin_tenants(_: TenantContext = Depends(super_admin), session: AsyncSession = Session) -> list[dict[str, Any]]:
     return await platform.list_tenants(session)
 
 
-@router.post("/admin/tenants", status_code=201)
+@router.post("/admin/tenants", status_code=201, response_model=CreatedTenantOut)
 async def admin_create_tenant(body: NewTenantIn, ctx: TenantContext = Depends(super_admin), session: AsyncSession = Session) -> dict[str, Any]:
     t, owner, branch = await tenants.create_tenant(session, **body.model_dump())
     await platform.platform_audit(session, ctx.user_id, "tenant.create", t.id, {"slug": t.slug, "type": t.business_type})
@@ -198,12 +369,12 @@ async def admin_quota(tenant_id: int, body: QuotaIn, ctx: TenantContext = Depend
     return await platform.set_ai_quota(session, ctx.user_id or 0, tenant_id, body.credits_limit, body.ai_enabled)
 
 
-@router.get("/admin/ai-usage")
+@router.get("/admin/ai-usage", response_model=list[AiUsageRow])
 async def admin_ai_usage(_: TenantContext = Depends(super_admin), session: AsyncSession = Session) -> list[dict[str, Any]]:
     return await platform.ai_usage(session)
 
 
-@router.get("/admin/analytics")
+@router.get("/admin/analytics", response_model=AnalyticsOut)
 async def admin_analytics(_: TenantContext = Depends(super_admin), session: AsyncSession = Session) -> dict[str, Any]:
     return await platform.platform_analytics(session)
 
@@ -216,7 +387,7 @@ class ImpersonateIn(BaseModel):
     write: bool = False
 
 
-@router.post("/admin/impersonations", status_code=201)
+@router.post("/admin/impersonations", status_code=201, response_model=ImpersonationOut)
 async def admin_impersonate(body: ImpersonateIn, ctx: TenantContext = Depends(super_admin), session: AsyncSession = Session) -> dict[str, Any]:
     token, imp = await auth.start_impersonation(session, super_admin_id=ctx.user_id or 0, tenant_id=body.tenant_id, reason=body.reason,
                                                 ticket_ref=body.ticket_ref, minutes=body.minutes, write=body.write)
@@ -445,16 +616,18 @@ async def refund_sale(sale_id: int, body: RefundRequest, ctx: TenantContext = De
     return {"refund_id": r.id, "total": str(r.total)}
 
 
-@router.get("/sync/pull")
+@router.get("/sync/pull", response_model=PullOut)
 async def sync_pull(since: datetime | None = None, ctx: TenantContext = Depends(require("pos")), session: AsyncSession = Session) -> dict[str, Any]:
     """Snapshot/delta for the device's Dexie store. `since` filters by updated_at; stock is always sent whole (server-authoritative)."""
     from app.core.security import utcnow
 
     cursor = utcnow()
-    vstmt = select(ProductVariant).where(ProductVariant.deleted_at.is_(None))
+    vstmt = (select(ProductVariant, Product).join(Product, Product.id == ProductVariant.product_id)
+             .where(ProductVariant.deleted_at.is_(None), ProductVariant.is_pos_visible.is_(True), ProductVariant.is_enabled.is_(True),
+                    Product.usage != "INTERNAL"))
     if since:
         vstmt = vstmt.where(ProductVariant.updated_at > since)
-    variants = (await session.execute(vstmt)).scalars().all()
+    variants = (await session.execute(vstmt)).all()
     stock = (await session.execute(select(StockLevel).where(StockLevel.branch_id == ctx.branch_id))).scalars().all()
     # Offline PIN hashes are shipped ONLY for low-privilege roles on THIS branch. A PIN is 6-8 digits, so a hash on a
     # till is crackable off-device; OWNER/MANAGER/ACCOUNTANT/STOREKEEPER must never be reachable that way (they use
@@ -465,8 +638,17 @@ async def sync_pull(since: datetime | None = None, ctx: TenantContext = Depends(
             User.role.in_(auth.OFFLINE_PIN_ROLES), UserBranchRole.branch_id == ctx.branch_id))).scalars().all()
     return {
         "cursor": cursor.isoformat(), "modules": sorted(ctx.modules),
-        "variants": [_variant(v) | {"promo_price": str(v.promo_price) if v.promo_price is not None else None,
-                                    "promo_active": v.promo_active} for v in variants],
+        "identity": {"tenant_id": ctx.tenant_id, "branch_id": ctx.branch_id, "device_id": ctx.device_id, "business_type": ctx.business_type},
+        "variants": [_variant(v) | {
+            "promo_price": str(v.promo_price) if v.promo_price is not None else None, "promo_active": v.promo_active,
+            "tax_class_id": p.tax_class_id, "requires_prescription": p.requires_prescription, "is_controlled": p.is_controlled,
+            "track_expiry": p.track_expiry, "service_duration_min": p.service_duration_min, "department_key": p.department_key,
+        } for v, p in variants],
+        "variant_uoms": [{"variant_id": u.variant_id, "uom_id": u.uom_id, "factor": str(u.factor), "barcode": u.barcode}
+                         for u in (await session.execute(select(ProductUom).where(ProductUom.is_sellable.is_(True)))).scalars()],
+        "tables": [{"id": t.id, "name": t.name, "seats": t.seats, "status": t.status}
+                   for t in (await session.execute(select(DiningTable).order_by(DiningTable.name))).scalars()]
+        if ctx.has_module("restaurant.floor_plan") else [],
         "stock": [{"variant_id": s.variant_id, "batch_id": s.batch_id, "on_hand": str(s.on_hand)} for s in stock],
         "tax_classes": [{"id": t.id, "rate": str(t.rate), "inclusive": t.is_inclusive} for t in (await session.execute(select(TaxClass))).scalars()],
         "uoms": [{"id": u.id, "name": u.name, "abbr": u.abbreviation} for u in (await session.execute(select(UnitOfMeasure))).scalars()],
@@ -649,26 +831,26 @@ class AiMessageIn(BaseModel):
     surface: str = "BACKOFFICE"
 
 
-@router.post("/ai/messages")
+@router.post("/ai/messages", response_model=AiReply)
 async def ai_message(body: AiMessageIn, ctx: TenantContext = Depends(require("ai_copilot")), session: AsyncSession = Session) -> dict[str, Any]:
     out = await Copilot(get_client(), appdb.session_maker()).run_turn(session, ctx, body.text, body.conversation_id, body.surface)
     return {"conversation_id": out.conversation_id, "text": out.text, "proposals": out.proposals, "tools": out.tool_calls,
             "credits_used": out.credits_used, "refused": out.refused}
 
 
-@router.post("/ai/proposals/{proposal_id}/approve")
-async def ai_approve(proposal_id: int, ctx: TenantContext = Depends(get_ctx), session: AsyncSession = Session) -> dict[str, Any]:
+@router.post("/ai/proposals/{proposal_id}/approve", response_model=ProposalOut)
+async def ai_approve(proposal_id: int, ctx: TenantContext = Depends(get_ctx, scope="function"), session: AsyncSession = Session) -> dict[str, Any]:
     p = await ai_tools.approve_proposal(session, ctx, proposal_id)
     return {"id": p.id, "status": p.status, "result": p.result_json}
 
 
-@router.post("/ai/proposals/{proposal_id}/reject")
-async def ai_reject(proposal_id: int, ctx: TenantContext = Depends(get_ctx), session: AsyncSession = Session) -> dict[str, Any]:
+@router.post("/ai/proposals/{proposal_id}/reject", response_model=ProposalOut)
+async def ai_reject(proposal_id: int, ctx: TenantContext = Depends(get_ctx, scope="function"), session: AsyncSession = Session) -> dict[str, Any]:
     p = await ai_tools.reject_proposal(session, ctx, proposal_id)
     return {"id": p.id, "status": p.status}
 
 
-@router.get("/ai/usage")
+@router.get("/ai/usage", response_model=AiQuotaOut)
 async def ai_usage(ctx: TenantContext = Depends(require("ai_copilot")), session: AsyncSession = Session) -> dict[str, int]:
     assert ctx.tenant_id is not None
     return await quota.status(session, ctx.tenant_id)

@@ -259,3 +259,13 @@ async def test_throttle_counts_every_spelling_of_a_username_against_one_account(
         with pytest.raises(auth.AuthError, match="Too many"):
             await auth.login(s, username="owner", password="pw-owner-1", tenant_slug=slug)
     auth._FAILS.clear()
+
+
+def test_production_refuses_to_start_without_a_signing_key(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """An ephemeral key in production would sign tokens other workers (or a restarted one) cannot verify."""
+    monkeypatch.setattr(get_settings(), "env", "production")
+    monkeypatch.setattr(get_settings(), "jwt_private_key_pem", "")
+    monkeypatch.setattr(security, "_key", None)
+    with pytest.raises(RuntimeError, match="JWT_PRIVATE_KEY_PEM"):
+        security.create_access_token({"sub": "user:1"})
+    monkeypatch.setattr(security, "_key", None)  # do not leak a half-initialised key into other tests

@@ -62,4 +62,10 @@ if __name__ == "__main__":
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--dry-run", action="store_true")
     mode.add_argument("--apply", action="store_true")
-    sys.exit(asyncio.run(main(ap.parse_args())))
+    async def _run() -> int:
+        try:
+            return await main(ap.parse_args())
+        finally:
+            await appdb.get_engine().dispose()  # close pooled connections before the loop ends
+
+    sys.exit(asyncio.run(_run()))

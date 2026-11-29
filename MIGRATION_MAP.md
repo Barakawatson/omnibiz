@@ -237,3 +237,9 @@ The ETL refuses to report success unless every check passes. Each check is a pyt
 **Not migrated yet:** purchase orders, goods receipts and supplier payments (their journal entries ARE migrated, the documents are not); stock and disposal requests; expenses; day closes; held and cancelled carts; payment-method settings; supplier opening balances; uploaded files. The legacy tables stay intact and queryable until cutover.
 
 **Known simplifications:** the legacy shop-wide tax rate becomes the default tax class for every product (§5.4); `pos_terminals` are not yet turned into `devices` (migrated sales have no device); the migrator reads the legacy database with a synchronous engine, which is fine for a one-off run.
+
+### Real-data dry-run (29 Nov 2026)
+
+Run against the actual `retailer_shop` files from the dev folder (`Y:\xampp\htdocs\POS` is byte-identical to `legacy-php/` apart from `includes/db.php`). The live MariaDB was not running here and its data directory was not a clean shutdown image (redo log tail damaged), so a **private copy** of only `retailer_shop` + system tables was started with `innodb-force-recovery=6` on a spare port; the originals were never opened by a server (timestamps unchanged) and the copy was deleted afterwards. Result, all 16 checks passing: 5 users, 1 customer, 477 products, 480 batches, 520 movements, 7 sales, 489 journal entries / 995 lines; stock valuation 37,112,180 on both sides; trial balance zero; every account balance equal; 0 reconciliation movements; 0 accounts still on the default password.
+
+**Caveat:** because the redo log was skipped, any transaction that existed only in that log is missing from what was tested. Before cutover, repeat the dry run against a proper `mysqldump` taken from the machine that actually serves the shop.

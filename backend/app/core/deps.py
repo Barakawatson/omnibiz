@@ -19,7 +19,7 @@ bearer = HTTPBearer(auto_error=False)
 
 async def get_ctx(
     request: Request, creds: HTTPAuthorizationCredentials | None = Depends(bearer),
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_session, scope="function"),
 ) -> AsyncIterator[TenantContext]:
     if creds is None:
         raise auth.AuthError("Missing bearer token")
@@ -37,12 +37,15 @@ async def get_ctx(
     token = set_context(ctx)
     try:
         yield ctx
+        # Pending writes (e.g. the audit row) need the tenant context to be stamped, and this dependency exits BEFORE
+        # the session's own commit: flush here, while the context is still set, so the commit has nothing left to stamp.
+        await session.flush()
     finally:
         reset_context(token)
 
 
 def require(permission: str) -> Callable[..., TenantContext]:
-    def dep(ctx: TenantContext = Depends(get_ctx)) -> TenantContext:
+    def dep(ctx: TenantContext = Depends(get_ctx, scope="function")) -> TenantContext:
         if ctx.tenant_id is None:
             raise Forbidden("Platform staff must use an impersonation session to act inside a business")
         if not ctx.can(permission):
@@ -61,7 +64,7 @@ def require_module(module: str, permission: str) -> Callable[..., TenantContext]
     return dep
 
 
-def super_admin(ctx: TenantContext = Depends(get_ctx)) -> TenantContext:
+def super_admin(ctx: TenantContext = Depends(get_ctx, scope="function")) -> TenantContext:
     if ctx.role not in {"SUPER_ADMIN", "PLATFORM_SUPPORT"} or ctx.tenant_id is not None:
         raise Forbidden("Platform administrators only")
     return ctx

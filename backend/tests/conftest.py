@@ -6,6 +6,7 @@ import uuid
 from dataclasses import dataclass
 from decimal import Decimal
 
+os.environ["OMNIBIZ_ENV"] = "test"  # ephemeral JWT key, never touches the dev key file
 os.environ.setdefault("OMNIBIZ_BCRYPT_TARGET_COST", "4")  # fast hashes in tests; must be set before settings load
 TEST_DB = "omnibiz_test"
 ROOT_URL = "mysql+pymysql://root:omnibiz@127.0.0.1:3307/"
