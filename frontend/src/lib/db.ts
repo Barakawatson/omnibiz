@@ -67,11 +67,24 @@ export const dbNameFor = (tenantId: number | null | undefined, branchId: number 
 /** Live binding: modules read `db` at call time, so rebinding on sign-in switches every consumer at once. */
 export let db = new PosDb(dbNameFor(0, 0));
 
+/**
+ * Before per-business databases there was one shared "omnibiz-pos" holding whichever business signed in last.
+ * Remove it once nothing in it is unsent; shortcut: a legacy database that still holds unsent sales is left alone
+ * (we cannot tell which business they belong to), upgrade by hand if one ever shows up.
+ */
+export async function purgeLegacyDb(): Promise<void> {
+  if (!(await Dexie.exists("omnibiz-pos"))) return;
+  const old = new PosDb("omnibiz-pos");
+  if ((await old.outbox.count()) === 0) await old.delete();
+  else old.close();
+}
+
 export function bindDb(tenantId: number | null | undefined, branchId: number | null | undefined): PosDb {
   const name = dbNameFor(tenantId, branchId);
   if (db.name !== name) {
     db.close();
     db = new PosDb(name);
+    void purgeLegacyDb().catch(() => undefined);
   }
   return db;
 }

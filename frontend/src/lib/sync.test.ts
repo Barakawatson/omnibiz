@@ -2,7 +2,8 @@ import "fake-indexeddb/auto";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { components } from "../api-types";
 import type { CartLine } from "./cart";
-import { dbNameFor, PosDb, scrub } from "./db";
+import Dexie from "dexie";
+import { dbNameFor, PosDb, purgeLegacyDb, scrub } from "./db";
 import { fmt, parse } from "./money";
 import { applyPull, checkout, deviceTag, flushOutbox, type SyncApi } from "./sync";
 
@@ -132,5 +133,24 @@ describe("one device, several businesses", () => {
     await empty.customers.put({ id: 1, name: "x", phone: null });
     await scrub(empty);
     expect(await empty.open().then(() => empty.customers.count()).catch(() => 0)).toBe(0);
+  });
+});
+
+describe("the pre-upgrade shared database", () => {
+  it("is removed when nothing in it is unsent", async () => {
+    const old = new PosDb("omnibiz-pos");
+    await old.customers.put({ id: 1, name: "Mama Lucy", phone: null });
+    old.close();
+    await purgeLegacyDb();
+    expect(await Dexie.exists("omnibiz-pos")).toBe(false);
+  });
+
+  it("is kept while it still holds an unsent sale", async () => {
+    const old = new PosDb("omnibiz-pos");
+    await sell(old);
+    old.close();
+    await purgeLegacyDb();
+    expect(await Dexie.exists("omnibiz-pos")).toBe(true);
+    await new PosDb("omnibiz-pos").delete();
   });
 });
