@@ -269,3 +269,27 @@ def test_production_refuses_to_start_without_a_signing_key(monkeypatch) -> None:
     with pytest.raises(RuntimeError, match="JWT_PRIVATE_KEY_PEM"):
         security.create_access_token({"sub": "user:1"})
     monkeypatch.setattr(security, "_key", None)  # do not leak a half-initialised key into other tests
+
+
+def test_unset_environment_fails_closed_to_production(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """Security review: a deploy that forgets OMNIBIZ_ENV must NOT fall into a mode that writes a signing key to disk."""
+    from app.core.config import Settings
+
+    monkeypatch.delenv("OMNIBIZ_ENV", raising=False)
+    assert Settings(_env_file=None).env == "production"
+
+
+def test_dev_key_is_created_owner_only_outside_the_app_and_reused(tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    import os
+    import stat
+
+    path = tmp_path / "keys" / "dev.pem"
+    monkeypatch.setenv("OMNIBIZ_DEV_KEY_PATH", str(path))
+    first = security._dev_key_pem()
+    assert path.read_text() == first and security._dev_key_pem() == first  # second call reuses, never regenerates
+    assert not (security.Path.cwd() / ".jwt-dev-key.pem").exists()
+    if os.name != "nt":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        path.chmod(0o644)  # someone loosens it: refuse to use it
+        with pytest.raises(RuntimeError, match="readable by other users"):
+            security._dev_key_pem()

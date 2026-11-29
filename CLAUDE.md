@@ -22,7 +22,7 @@ The design docs are the source of truth. Read the relevant section before buildi
 
 Work runs in strict phases. Don't start a phase until the previous one is approved (Phase 1) or green (Phase 2 needs `pytest`; Phase 3 needs `npm run typecheck` and `npm run build`).
 
-**Status:** Phase 1 approved. **Phase 2 (`backend/`) is implemented and its `pytest` gate is green**; what it does not do yet is listed in `ICONIC_PRODUCT_SPEC.md` §18. **Phase 3 (`frontend/`) is implemented and its gate is green** (typecheck, build, 36 vitest tests); the offline-to-online flow was also driven end to end in a real browser against the real API. What it does not do yet is in `ICONIC_PRODUCT_SPEC.md` §19.
+**Status:** Phase 1 approved. **Phase 2 (`backend/`) is implemented and its `pytest` gate is green**; what it does not do yet is listed in `ICONIC_PRODUCT_SPEC.md` §18. **Phase 3 (`frontend/`) is implemented and its gate is green** (typecheck, build, 39 vitest tests); the offline-to-online flow was also driven end to end in a real browser against the real API. What it does not do yet is in `ICONIC_PRODUCT_SPEC.md` §19.
 
 ## 1. Legacy code is read-only
 
@@ -109,6 +109,7 @@ Work runs in strict phases. Don't start a phase until the previous one is approv
 - `ruff check app scripts tests` must be clean (it is a gate). `mypy --strict app` is a **target, not yet a gate**: 68 known errors (mostly bare `dict`/`list` annotations and Optional narrowing of `ctx.branch_id`); don't add new ones.
 - `pymysql` is pinned `<1.2`: aiomysql 0.3.x breaks on PyMySQL 1.2 (it removed `escape_bytes_prefixed`, which BINARY(16) UUID parameters need).
 - FastAPI >= 0.118 runs `yield`-dependency cleanup AFTER the response is sent. Request-scoped DB sessions therefore commit after the client was told "201" (stale reads, and a failed commit would be invisible). Routes must use `Depends(get_session, scope="function")`; `test_every_route_session_commits_before_the_response` enforces it. The in-process test client cannot see this, so also run `python -m scripts.race_check` against a live server after touching deps.
+- Unset `OMNIBIZ_ENV` means **production** (a signing key is required). Local dev sets `OMNIBIZ_ENV=development`, which persists a dev key in `~/.omnibiz/`, never in the repo.
 - Tests need the docker-compose MySQL 8.4 (`backend/docker-compose.yml`); they build the schema by running the Alembic migration, so a model change without a migration fails the suite.
 
 **Frontend**

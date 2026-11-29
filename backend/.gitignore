@@ -6,4 +6,3 @@ __pycache__/
 .ruff_cache/
 .mypy_cache/
 *.egg-info/
-.jwt-dev-key.pem

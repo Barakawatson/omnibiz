@@ -9,6 +9,7 @@ docker compose up -d                                  # MySQL 8.4 on :3307, Redi
 python -m venv .venv ; .venv\Scripts\pip install -e ".[dev]"
 $env:ALEMBIC_URL = "mysql+pymysql://root:omnibiz@127.0.0.1:3307/omnibiz"   # or set OMNIBIZ_SYNC_DATABASE_URL
 .venv\Scripts\alembic upgrade head
+$env:OMNIBIZ_ENV = "development"                     # unset = production, which requires OMNIBIZ_JWT_PRIVATE_KEY_PEM
 $env:OMNIBIZ_SUPER_ADMIN_PASSWORD = "a-long-password"
 .venv\Scripts\python -m scripts.create_super_admin --username root     # also seeds plans + AI prices
 .venv\Scripts\uvicorn app.main:app --reload                            # http://127.0.0.1:8000/docs

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import secrets
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -67,6 +68,28 @@ def verify_pin(pin: str, stored: str) -> bool:
 
 # ---------- tokens --------------------------------------------------------
 
+def _dev_key_pem() -> str:
+    """Local-development signing key, kept so API restarts do not log everyone out.
+
+    Lives in the user's home (never the app directory or the repo), is created atomically and owner-only, and is
+    REFUSED on read if other users can access it. Only reachable when OMNIBIZ_ENV=development is set explicitly.
+    """
+    path = Path(os.environ.get("OMNIBIZ_DEV_KEY_PATH") or Path.home() / ".omnibiz" / "jwt-dev-key.pem")
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    pem = ""
+    try:
+        gen = Ed25519PrivateKey.generate()
+        pem = gen.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode()
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)  # fails if it already exists: no overwrite, no race
+        with os.fdopen(fd, "w") as f:
+            f.write(pem)
+    except FileExistsError:
+        if os.name != "nt" and path.stat().st_mode & 0o077:  # Windows has no POSIX mode bits; its home dir is per-user
+            raise RuntimeError(f"{path} is readable by other users; chmod 600 it or delete it") from None
+        pem = path.read_text()
+    return pem
+
+
 def _private_key() -> Ed25519PrivateKey:
     global _key
     if _key is None:
@@ -76,14 +99,7 @@ def _private_key() -> Ed25519PrivateKey:
             # An ephemeral key would sign tokens no other worker (or a restarted one) can verify, logging everyone out.
             raise RuntimeError("OMNIBIZ_JWT_PRIVATE_KEY_PEM is required when OMNIBIZ_ENV=production")
         if not pem and cfg.env == "development":
-            dev = Path(".jwt-dev-key.pem")  # gitignored; keeps local sessions valid across API restarts
-            if dev.exists():
-                pem = dev.read_text()
-            else:
-                gen = Ed25519PrivateKey.generate()
-                pem = gen.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-                                        serialization.NoEncryption()).decode()
-                dev.write_text(pem)
+            pem = _dev_key_pem()
         if pem:
             loaded = serialization.load_pem_private_key(pem.encode(), password=None)
             assert isinstance(loaded, Ed25519PrivateKey)
