@@ -10,7 +10,7 @@ from app.core import security
 from app.core.config import get_settings
 from app.core.security import hash_password, hash_pin, utcnow, verify_password
 from app.core.tenancy import TenantContext, reset_context, set_context
-from app.models.identity import User
+from app.models.identity import Branch, User, UserBranchRole
 from app.models.platform import Tenant
 
 HASHES = (Path(__file__).parent / "fixtures" / "php_bcrypt_hash.txt").read_text().split()
@@ -127,10 +127,13 @@ async def test_suspended_tenant_cannot_log_in_or_use_an_existing_token(make_shop
 @pytest.mark.asyncio
 async def test_pin_switch_changes_identity_on_the_same_till(make_shop, maker) -> None:  # type: ignore[no-untyped-def]
     shop = await make_shop()
+    shop.activate()
     async with maker() as s:
         u = User(tenant_id=shop.tenant_id, username="amina", role="CASHIER", password_hash=hash_password("x"),
                  pin_hash=hash_pin("4321"), default_branch_id=shop.branch_id)
         s.add(u)
+        await s.flush()
+        s.add(UserBranchRole(user_id=u.id, branch_id=shop.branch_id, role="CASHIER"))
         await s.commit()
         amina = u.id
     ctx = shop.activate("OWNER")
@@ -181,3 +184,78 @@ async def test_impersonation_is_time_boxed_reasoned_and_read_only_by_default(mak
     async with maker() as s:
         assert not await auth.impersonation_active(s, imp_id)
     _ = (TenantContext, set_context, reset_context)
+
+
+async def _two_branch_setup(maker, shop):  # type: ignore[no-untyped-def]
+    """A cashier assigned ONLY to branch 1; a second branch with its own till; both tills have secrets."""
+    shop.activate()
+    async with maker() as s:
+        b2 = Branch(code="B2", name="Second branch")
+        s.add(b2)
+        await s.flush()
+        cashier = User(tenant_id=shop.tenant_id, username="cash", role="CASHIER", password_hash=hash_password("cash-pass-1"),
+                       pin_hash=hash_pin("654321"), default_branch_id=shop.branch_id)
+        s.add(cashier)
+        await s.flush()
+        s.add(UserBranchRole(user_id=cashier.id, branch_id=shop.branch_id, role="CASHIER"))
+        ctx = shop.ctx()
+        d1, secret1 = await auth.register_device(s, ctx, branch_id=shop.branch_id, code="T1", name="Till 1")
+        d2, secret2 = await auth.register_device(s, ctx, branch_id=b2.id, code="T1", name="Till of branch 2")  # same code, other branch
+        await s.commit()
+        return d1.id, secret1, d2.id, secret2, b2.id
+
+
+@pytest.mark.asyncio
+async def test_device_login_needs_the_device_secret_and_branch_assignment(make_shop, maker) -> None:  # type: ignore[no-untyped-def]
+    """Security review: the device secret was issued but never checked, and any user could claim any branch's till."""
+    shop = await make_shop()
+    slug = await _slug(maker, shop)
+    d1, secret1, d2, secret2, b2 = await _two_branch_setup(maker, shop)
+    base = {"username": "cash", "password": "cash-pass-1", "tenant_slug": slug, "device_code": "T1"}
+
+    async with maker() as s:
+        ok = await auth.login(s, **base, device_secret=secret1)
+        c = security.decode_access_token(ok.access_token)
+        assert c["dev"] == f"device:{d1}" and c["bid"] == shop.branch_id  # right till, right branch (codes repeat across branches)
+        for bad in (None, "", "guessed", secret1 + "x"):  # a bare/wrong secret never works, even with a valid code
+            with pytest.raises(auth.AuthError, match="Unknown device"):
+                await auth.login(s, **base, device_secret=bad)
+        # the OTHER branch's till, with its genuine secret: the user is not assigned there
+        with pytest.raises(auth.AuthError, match="not assigned"):
+            await auth.login(s, **base, device_secret=secret2)
+        # an owner may sign in at any branch's till
+        owner = await auth.login(s, username="owner", password="pw-owner-1", tenant_slug=slug, device_code="T1", device_secret=secret2)
+        assert security.decode_access_token(owner.access_token)["bid"] == b2
+        # login without a device still works (back office)
+        assert (await auth.login(s, username="cash", password="cash-pass-1", tenant_slug=slug)).access_token
+    auth._FAILS.clear()
+
+
+@pytest.mark.asyncio
+async def test_pin_switch_only_hands_over_to_staff_of_the_tills_branch(make_shop, maker) -> None:  # type: ignore[no-untyped-def]
+    shop = await make_shop()
+    d1, secret1, d2, secret2, b2 = await _two_branch_setup(maker, shop)
+    till2 = shop.ctx("OWNER", branch_id=b2)  # a till in branch 2
+    async with maker() as s:
+        with pytest.raises(auth.AuthError, match="Invalid username or PIN"):  # correct PIN, wrong branch: same message
+            await auth.pin_switch(s, till2, "cash", "654321")
+        assert (await auth.pin_switch(s, shop.ctx("OWNER"), "cash", "654321")).access_token  # their own branch works
+    auth._FAILS.clear()
+
+
+@pytest.mark.asyncio
+async def test_throttle_counts_every_spelling_of_a_username_against_one_account(make_shop, maker) -> None:  # type: ignore[no-untyped-def]
+    """Security review: the key used str.lower() but MySQL matches case- AND accent-insensitively, so variants of one
+    username each got a fresh counter and the lockout never tripped."""
+    shop = await make_shop()
+    slug = await _slug(maker, shop)
+    auth._FAILS.clear()
+    variants = ["owner", "OWNER", "Owner", "ówner", "ôwner", "òwner", "öwner", "ÓWNER", "ówNer", "ŏwner", "owňer", "owner "]
+    for v in variants[:10]:
+        async with maker() as s:
+            with pytest.raises(auth.AuthError):
+                await auth.login(s, username=v, password="wrong", tenant_slug=slug)
+    async with maker() as s:  # 10 wrong guesses under 10 different spellings: the account is locked, even for the real password
+        with pytest.raises(auth.AuthError, match="Too many"):
+            await auth.login(s, username="owner", password="pw-owner-1", tenant_slug=slug)
+    auth._FAILS.clear()

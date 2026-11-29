@@ -53,6 +53,7 @@ class LoginIn(BaseModel):
     password: str
     tenant_slug: str | None = None
     device_code: str | None = None
+    device_secret: str | None = None
 
 
 class TokenOut(BaseModel):
@@ -71,7 +72,7 @@ def _tok(p: auth.TokenPair) -> TokenOut:
 @router.post("/auth/login", response_model=TokenOut)
 async def login(body: LoginIn, session: AsyncSession = Session) -> TokenOut:
     return _tok(await auth.login(session, username=body.username, password=body.password, tenant_slug=body.tenant_slug,
-                                 device_code=body.device_code))
+                                 device_code=body.device_code, device_secret=body.device_secret))
 
 
 class RefreshIn(BaseModel):

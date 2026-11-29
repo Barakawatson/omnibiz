@@ -1,7 +1,9 @@
 """Authentication: login (legacy bcrypt compatible), rotating refresh tokens, PIN switch, devices, impersonation."""
 from __future__ import annotations
 
+import hmac
 import secrets
+import unicodedata
 from dataclasses import dataclass
 from datetime import timedelta
 
@@ -23,7 +25,7 @@ from app.core.security import (
     verify_pin,
 )
 from app.core.tenancy import TenantContext, reset_context, set_context, tenant_scope
-from app.models.identity import Branch, Device, RefreshToken, RolePermission, User
+from app.models.identity import Branch, Device, RefreshToken, RolePermission, User, UserBranchRole
 from app.models.platform import ImpersonationSession, Tenant
 from app.tenants.service import resolve_modules
 
@@ -103,6 +105,11 @@ async def _issue(session: AsyncSession, user: User, tenant: Tenant | None, devic
     return TokenPair(create_access_token(claims), raw, user.must_reset_password, mins * 60)
 
 
+def _norm(name: str) -> str:
+    """Case- and accent-insensitive, like the utf8mb4_0900_ai_ci collation the DB matches usernames with."""
+    return "".join(c for c in unicodedata.normalize("NFKD", name.casefold()) if not unicodedata.combining(c))
+
+
 # crude per-process brute-force guard (documented limit: use Redis when running more than one worker)
 _FAILS: dict[str, list[float]] = {}
 
@@ -120,8 +127,8 @@ def _throttle(key: str, ok: bool) -> None:
 
 
 async def login(session: AsyncSession, *, username: str, password: str, tenant_slug: str | None = None,
-                device_code: str | None = None) -> TokenPair:
-    key = f"{tenant_slug or '-'}:{username.lower()}"
+                device_code: str | None = None, device_secret: str | None = None) -> TokenPair:
+    key = f"{tenant_slug or '-'}:{_norm(username)}"
     _throttle(key, True)
     tenant = None
     if tenant_slug:
@@ -130,8 +137,15 @@ async def login(session: AsyncSession, *, username: str, password: str, tenant_s
     if not tenant_slug or tenant is not None:  # an unknown tenant slug never falls through to platform staff
         scope = User.tenant_id == tenant.id if tenant is not None else User.tenant_id.is_(None)
         user = (await session.execute(select(User).where(User.username == username, User.is_active.is_(True), scope))).scalars().first()
+    # The RESOLVED user id is the canonical throttle key: whatever spelling reached this row (case, accents), the
+    # attempts count against the same account. Checked BEFORE the password is verified.
+    ukey = f"uid:{user.id}" if user is not None else None
+    if ukey:
+        _throttle(ukey, True)
     if user is None or not verify_password(password, user.password_hash):
         _throttle(key, False)
+        if ukey:
+            _throttle(ukey, False)
         raise AuthError("Invalid username or password")  # same message for unknown tenant/user/password
     if tenant is not None and tenant.status != "ACTIVE":
         raise AuthError("This business is suspended")
@@ -139,15 +153,29 @@ async def login(session: AsyncSession, *, username: str, password: str, tenant_s
         user.password_hash = hash_password(password)
     device = None
     if device_code and tenant is not None:
-        tok = set_context(TenantContext(tenant_id=tenant.id, role="AUTH"))
-        try:
-            device = (await session.execute(select(Device).where(Device.code == device_code, Device.is_active.is_(True)))).scalars().first()
-        finally:
-            reset_context(tok)
-        if device is None:
-            raise AuthError("Unknown device")
+        # The secret (issued once by register_device) is what identifies the device: a bare code is guessable and
+        # codes are only unique per branch. Same error for a wrong code, wrong secret or inactive device.
+        stored = hash_token(device_secret or "")
+        with tenant_scope(tenant.id):
+            device = (await session.execute(select(Device).where(
+                Device.code == device_code, Device.credential_hash == stored, Device.is_active.is_(True)))).scalars().first()
+            if device is None or not hmac.compare_digest(device.credential_hash or "", stored):
+                _throttle(key, False)
+                _throttle(ukey or key, False)
+                raise AuthError("Unknown device")
+            if not await _assigned_to_branch(session, user, device.branch_id):
+                _throttle(key, False)
+                raise AuthError("You are not assigned to this branch")
     _throttle(key, True)
     return await _issue(session, user, tenant, device)
+
+
+async def _assigned_to_branch(session: AsyncSession, user: User, branch_id: int | None) -> bool:
+    """OWNER works in every branch; everyone else needs a user_branch_roles row. Caller holds a tenant context."""
+    if user.role == "OWNER" or branch_id is None:
+        return True
+    return (await session.execute(select(UserBranchRole.id).where(
+        UserBranchRole.user_id == user.id, UserBranchRole.branch_id == branch_id))).first() is not None
 
 
 async def refresh(session: AsyncSession, raw: str) -> TokenPair:
@@ -197,10 +225,17 @@ async def pin_switch(session: AsyncSession, ctx: TenantContext, username: str, p
         raise Forbidden("Not available for platform staff")
     user = (await session.execute(select(User).where(User.tenant_id == ctx.tenant_id, User.username == username,
                                                      User.is_active.is_(True)))).scalars().first()
-    key = f"pin:{ctx.tenant_id}:{username.lower()}"
+    key = f"pin:{ctx.tenant_id}:{_norm(username)}"
     _throttle(key, True)
+    ukey = f"pin-uid:{user.id}" if user is not None else None
+    if ukey:
+        _throttle(ukey, True)
     if user is None or not user.pin_hash or not verify_pin(pin, user.pin_hash):
         _throttle(key, False)
+        if ukey:
+            _throttle(ukey, False)
+        raise AuthError("Invalid username or PIN")
+    if not await _assigned_to_branch(session, user, ctx.branch_id):  # a till hands over only to staff of ITS branch
         raise AuthError("Invalid username or PIN")
     tenant = await session.get(Tenant, ctx.tenant_id)
     device = (await session.execute(select(Device).where(Device.id == ctx.device_id))).scalar_one_or_none() if ctx.device_id else None
