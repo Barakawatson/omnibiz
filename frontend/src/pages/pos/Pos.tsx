@@ -1,10 +1,10 @@
 import { useLiveQuery } from "dexie-react-hooks";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { apiError, client, pullNow, syncApi } from "../../lib/api";
+import { apiError, client, endSupportSession, pullNow, signOut, syncApi } from "../../lib/api";
 import { computeTotals, priceFor, settle, type CartLine, type Tender } from "../../lib/cart";
 import { db, type Variant } from "../../lib/db";
 import { display, fmt, parse, ZERO } from "../../lib/money";
-import { navigate, useAuth, useClaims } from "../../lib/store";
+import { useClaims } from "../../lib/store";
 import { checkout, deviceTag, flushOutbox, startSyncWorker } from "../../lib/sync";
 import { AiDrawer } from "./AiDrawer";
 import { chooseLayout } from "./layouts";
@@ -13,8 +13,6 @@ const amountOf = (s: string): bigint => { try { return s.trim() ? parse(s) : ZER
 
 export function Pos() {
   const claims = useClaims();
-  const logout = useAuth((s) => s.logout);
-  const endSupport = useAuth((s) => s.endSupport);
   const [online, setOnline] = useState(navigator.onLine);
   const [syncError, setSyncError] = useState<string | undefined>();
   const [aiOpen, setAiOpen] = useState(false);
@@ -130,7 +128,7 @@ export function Pos() {
       {claims?.act && (
         <div className="flex items-center justify-between bg-red-700 px-4 py-1 text-sm text-white" role="status">
           Support session ({claims.act.mode.toLowerCase()}): you are viewing this business as the platform team.
-          <button className="underline" onClick={() => { endSupport(); navigate("/admin"); }}>End session</button>
+          <button className="underline" onClick={() => void endSupportSession()}>End session</button>
         </div>
       )}
       <header className="flex flex-wrap items-center gap-3 bg-teal-800 px-4 py-2 text-white">
@@ -139,7 +137,7 @@ export function Pos() {
         <span className="text-xs" title="Sales waiting to upload">{pending} waiting to sync</span>
         <span className="ml-auto text-xs opacity-80">F2 search · F9 pay</span>
         <button className="rounded bg-white/20 px-3 py-1" onClick={() => setAiOpen(true)}>AI Store Manager</button>
-        <button className="rounded bg-white/20 px-3 py-1" onClick={() => { logout(); navigate("/"); }}>Sign out</button>
+        <button className="rounded bg-white/20 px-3 py-1" onClick={() => void signOut()}>Sign out</button>
       </header>
 
       <main className="grid flex-1 gap-4 p-4 lg:grid-cols-[1fr_28rem]">

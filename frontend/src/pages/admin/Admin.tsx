@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type { components } from "../../api-types";
-import { apiError, client } from "../../lib/api";
+import { apiError, client, signOut } from "../../lib/api";
 import { navigate, useAuth } from "../../lib/store";
 
 type Tenant = components["schemas"]["TenantRow"];
@@ -16,7 +16,6 @@ async function must<T>(p: Promise<{ data?: T; error?: unknown }>): Promise<T> {
 
 export function Admin() {
   const qc = useQueryClient();
-  const logout = useAuth((s) => s.logout);
   const refetchAll = () => qc.invalidateQueries();
   const tenants = useQuery({ queryKey: ["tenants"], queryFn: () => must(client.GET("/api/v1/admin/tenants")) });
   const plans = useQuery({ queryKey: ["plans"], queryFn: () => must(client.GET("/api/v1/admin/plans")) });
@@ -27,7 +26,7 @@ export function Admin() {
     <div className="mx-auto max-w-6xl space-y-6 p-4">
       <header className="flex items-center justify-between">
         <h1 className="text-xl font-semibold">Platform console</h1>
-        <button className="rounded border px-3 py-1" onClick={() => { logout(); navigate("/"); }}>Sign out</button>
+        <button className="rounded border px-3 py-1" onClick={() => void signOut()}>Sign out</button>
       </header>
 
       <section aria-label="Platform analytics" className="grid grid-cols-2 gap-3 md:grid-cols-5">

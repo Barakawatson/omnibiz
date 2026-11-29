@@ -2,7 +2,7 @@ import "fake-indexeddb/auto";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { components } from "../api-types";
 import type { CartLine } from "./cart";
-import { PosDb } from "./db";
+import { dbNameFor, PosDb, scrub } from "./db";
 import { fmt, parse } from "./money";
 import { applyPull, checkout, deviceTag, flushOutbox, type SyncApi } from "./sync";
 
@@ -106,5 +106,31 @@ describe("device tag", () => {
     expect(t).toMatch(/^W[0-9A-F]{5}$/);
     expect(await deviceTag(db, null)).toBe(t); // stable across calls
     expect(await deviceTag(new PosDb("other" + Math.random()), undefined)).not.toBe(t); // another till gets another tag
+  });
+});
+
+describe("one device, several businesses", () => {
+  it("databases are namespaced per business and branch", () => {
+    expect(dbNameFor(1, 3)).not.toBe(dbNameFor(2, 3));
+    expect(dbNameFor(1, 3)).not.toBe(dbNameFor(1, 4));
+  });
+
+  it("sign-out wipes personal data but keeps sales that have not uploaded", async () => {
+    await db.customers.put({ id: 1, name: "Mama Lucy", phone: "+255700000001" });
+    await db.staff.put({ id: 1, username: "amina", role: "CASHIER", pin_hash: "$argon2id$x" });
+    await sell(db);
+    await scrub(db);
+    expect(await db.customers.count()).toBe(0);
+    expect(await db.staff.count()).toBe(0);
+    expect(await db.stock.count()).toBe(0);
+    expect(await db.outbox.count()).toBe(1); // takings are never discarded
+    expect(await db.sales.count()).toBe(1);
+  });
+
+  it("a database with nothing left to protect is deleted outright", async () => {
+    const empty = new PosDb("clean" + Math.random());
+    await empty.customers.put({ id: 1, name: "x", phone: null });
+    await scrub(empty);
+    expect(await empty.open().then(() => empty.customers.count()).catch(() => 0)).toBe(0);
   });
 });

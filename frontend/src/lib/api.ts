@@ -2,8 +2,8 @@
 import createClient from "openapi-fetch";
 import type { paths } from "../api-types";
 import { applyPull, type SyncApi } from "./sync";
-import { db } from "./db";
-import { decodeClaims, useAuth } from "./store";
+import { db, scrub } from "./db";
+import { decodeClaims, navigate, useAuth } from "./store";
 
 export const client = createClient<paths>({ baseUrl: "" });
 
@@ -70,4 +70,22 @@ export async function pullNow(): Promise<void> {
   const { data, error } = await client.GET("/api/v1/sync/pull");
   if (!data) throw new Error(apiError(error));
   await applyPull(db, data);
+}
+
+/** Sign out for real: revoke the refresh token on the server, scrub personal data from this device, then forget tokens. */
+export async function signOut(): Promise<void> {
+  const { refresh } = useAuth.getState();
+  if (refresh) await client.POST("/api/v1/auth/logout", { body: { refresh_token: refresh } }).catch(() => undefined);
+  await scrub(db).catch(() => undefined);
+  useAuth.getState().logout();
+  navigate("/");
+}
+
+/** End a support session: delete the tenant data it cached here, restore the admin's own tokens, close the session server-side. */
+export async function endSupportSession(): Promise<void> {
+  const imp = decodeClaims(useAuth.getState().access ?? "")?.act?.imp; // "imp_<id>"
+  await db.delete().catch(() => undefined); // never leave a business's data on the platform admin's machine
+  useAuth.getState().endSupport();
+  if (imp) await client.POST("/api/v1/admin/impersonations/{imp_id}/end", { params: { path: { imp_id: Number(imp.split("_")[1]) } } }).catch(() => undefined);
+  navigate("/admin");
 }

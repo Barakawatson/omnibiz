@@ -60,4 +60,31 @@ export class PosDb extends Dexie {
   }
 }
 
-export const db = new PosDb();
+/** One IndexedDB per business AND branch: another login on the same device can never see, or upload, this one's data. */
+export const dbNameFor = (tenantId: number | null | undefined, branchId: number | null | undefined) =>
+  `omnibiz-t${tenantId ?? 0}-b${branchId ?? 0}`;
+
+/** Live binding: modules read `db` at call time, so rebinding on sign-in switches every consumer at once. */
+export let db = new PosDb(dbNameFor(0, 0));
+
+export function bindDb(tenantId: number | null | undefined, branchId: number | null | undefined): PosDb {
+  const name = dbNameFor(tenantId, branchId);
+  if (db.name !== name) {
+    db.close();
+    db = new PosDb(name);
+  }
+  return db;
+}
+
+/**
+ * Sign-out: wipe everything personal (customers, staff PIN hashes, catalogue, stock) but KEEP sales that have not
+ * reached the server yet. Dropping those would lose real takings; they stay in this business's own database and
+ * upload at its next sign-in.
+ */
+export async function scrub(d: PosDb): Promise<void> {
+  await d.transaction("rw", [d.variants, d.stock, d.variantUoms, d.taxClasses, d.uoms, d.customers, d.staff, d.diningTables, d.meta], async () => {
+    await Promise.all([d.variants.clear(), d.stock.clear(), d.variantUoms.clear(), d.taxClasses.clear(), d.uoms.clear(),
+      d.customers.clear(), d.staff.clear(), d.diningTables.clear(), d.meta.where("key").equals("pull").delete()]);
+  });
+  if ((await d.outbox.count()) === 0) await d.delete(); // nothing to protect: remove the whole database
+}
