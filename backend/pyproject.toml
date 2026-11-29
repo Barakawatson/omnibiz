@@ -1,0 +1,45 @@
+[project]
+name = "omnibiz-backend"
+version = "0.1.0"
+requires-python = ">=3.13"
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.32",
+  "sqlalchemy[asyncio]>=2.0.36",
+  "aiomysql>=0.2",
+  "pymysql>=1.1,<1.2",  # aiomysql 0.3.x breaks on PyMySQL 1.2 (escape_bytes_prefixed removed)
+  "alembic>=1.14",
+  "pydantic>=2.9",
+  "pydantic-settings>=2.6",
+  "pyjwt[crypto]>=2.10",
+  "bcrypt>=4.2",
+  "argon2-cffi>=23.1",
+  "anthropic>=0.75",
+  "celery[redis]>=5.5",
+  "httpx>=0.27",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.3", "pytest-asyncio>=0.24", "ruff>=0.8", "mypy>=1.13"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP", "B"]
+# B008: FastAPI's Depends()/Query() in defaults is the framework idiom.
+ignore = ["B008"]
+
+[tool.mypy]
+strict = true
+plugins = []
+
+[tool.setuptools.packages.find]
+include = ["app*"]
